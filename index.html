@@ -1,0 +1,1040 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>Proctoring — Behavioral Analysis</title>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/onnxruntime-web/1.18.0/ort.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@mediapipe/face_mesh@0.4/face_mesh.js" crossorigin="anonymous"></script>
+<script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils@0.3/camera_utils.js" crossorigin="anonymous"></script>
+<!-- jsPDF for PDF report generation -->
+<script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js" crossorigin="anonymous"></script>
+<style>
+:root{
+  --bg:#0e1117;--panel:#161b22;--border:#2a3140;--text:#e6edf3;
+  --muted:#8b949e;--accent:#3b82f6;--danger:#ef4444;--ok:#22c55e;
+  --warn:#f59e0b;--gaze:#a855f7;--orange:#f97316;
+}
+*{box-sizing:border-box;}
+body{margin:0;font-family:'Segoe UI',Roboto,Arial,sans-serif;background:var(--bg);color:var(--text);padding:16px;}
+h1{font-size:18px;margin:0 0 4px;}
+.sub{color:var(--muted);font-size:12px;margin-bottom:14px;}
+/* layout */
+.layout{display:flex;gap:16px;flex-wrap:wrap;align-items:flex-start;}
+/* video */
+.video-wrap{position:relative;width:640px;max-width:100%;background:#000;border-radius:10px;border:1px solid var(--border);}
+video{width:100%;height:auto;display:block;object-fit:contain;border-radius:10px;}
+canvas{position:absolute;top:0;left:0;width:100%;height:100%;pointer-events:none;}
+.badge{position:absolute;top:10px;left:10px;padding:5px 10px;border-radius:6px;font-weight:600;font-size:12px;background:rgba(0,0,0,.75);border:1px solid var(--border);z-index:10;}
+.badge.ok{color:var(--ok);}
+.badge.warn{color:var(--warn);}
+.badge.bad{color:var(--danger);animation:pulse 1s infinite;}
+.badge.gaze{color:var(--gaze);animation:pulse 1s infinite;}
+.badge.intruder{color:var(--orange);animation:pulse 1s infinite;}
+@keyframes pulse{0%,100%{opacity:1;}50%{opacity:.4;}}
+.stats{position:absolute;bottom:8px;left:8px;right:8px;z-index:10;display:flex;justify-content:space-between;font-size:10px;color:#ccc;background:rgba(0,0,0,.6);padding:3px 8px;border-radius:6px;flex-wrap:wrap;gap:3px;}
+/* panel */
+.panel{flex:1;min-width:300px;background:var(--panel);border:1px solid var(--border);border-radius:10px;padding:14px;max-height:780px;display:flex;flex-direction:column;gap:10px;}
+.panel h2{font-size:13px;margin:0 0 8px;color:var(--text);}
+.controls{display:flex;gap:6px;flex-wrap:wrap;}
+button{background:var(--accent);color:#fff;border:none;padding:7px 12px;border-radius:6px;cursor:pointer;font-size:12px;font-weight:600;}
+button.secondary{background:#2a3140;}
+button.danger{background:#7f1d1d;}
+button:disabled{opacity:.4;cursor:not-allowed;}
+label{font-size:11px;color:var(--muted);display:block;margin-bottom:3px;}
+input[type=range]{width:120px;}
+.row{display:flex;gap:14px;flex-wrap:wrap;align-items:flex-start;}
+#status{font-size:11px;color:var(--muted);}
+.pill{display:inline-block;padding:1px 7px;border-radius:10px;font-size:10px;background:#2a3140;}
+/* tags */
+.tag{display:inline-block;padding:1px 5px;border-radius:3px;font-size:10px;font-weight:700;margin-right:3px;}
+.tag.phone{background:rgba(239,68,68,.2);color:#ef4444;border:1px solid #ef4444;}
+.tag.gaze{background:rgba(168,85,247,.2);color:#a855f7;border:1px solid #a855f7;}
+.tag.intruder{background:rgba(249,115,22,.2);color:#f97316;border:1px solid #f97316;}
+/* gaze bar */
+.gaze-bar-wrap{margin-top:4px;}
+.gaze-bar-label{font-size:10px;color:var(--muted);margin-bottom:3px;}
+.gaze-bar{height:7px;background:#2a3140;border-radius:4px;position:relative;overflow:hidden;}
+.gaze-bar-fill{height:100%;width:50%;background:var(--gaze);border-radius:4px;transition:width .1s;}
+.gaze-center-line{position:absolute;left:50%;top:0;bottom:0;width:2px;background:#fff;opacity:.25;}
+/* suspicion score */
+.score-wrap{background:#0e1117;border:1px solid var(--border);border-radius:8px;padding:10px;}
+.score-header{display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;}
+.score-label{font-size:11px;color:var(--muted);}
+.score-value{font-size:22px;font-weight:700;}
+.score-bar{height:8px;background:#2a3140;border-radius:4px;overflow:hidden;margin-bottom:6px;}
+.score-bar-fill{height:100%;border-radius:4px;transition:width .4s,background .4s;}
+.risk-badge{font-size:11px;font-weight:700;padding:2px 8px;border-radius:4px;}
+.risk-LOW{background:rgba(34,197,94,.15);color:#22c55e;border:1px solid #22c55e;}
+.risk-MEDIUM{background:rgba(245,158,11,.15);color:#f59e0b;border:1px solid #f59e0b;}
+.risk-HIGH{background:rgba(239,68,68,.15);color:#ef4444;border:1px solid #ef4444;}
+.risk-CRITICAL{background:rgba(127,29,29,.4);color:#fca5a5;border:1px solid #ef4444;}
+/* attention metrics grid */
+.metrics-grid{display:grid;grid-template-columns:1fr 1fr;gap:6px;}
+.metric-box{background:#0e1117;border:1px solid var(--border);border-radius:6px;padding:7px;}
+.metric-box .val{font-size:16px;font-weight:700;color:var(--text);}
+.metric-box .lbl{font-size:10px;color:var(--muted);margin-top:1px;}
+/* attention bar (gaze distribution) */
+.dist-bar{display:flex;height:10px;border-radius:4px;overflow:hidden;margin-top:6px;}
+.dist-center{background:#22c55e;}
+.dist-left{background:#3b82f6;}
+.dist-right{background:#a855f7;}
+.dist-down{background:#f59e0b;}
+.dist-legend{display:flex;gap:8px;margin-top:4px;flex-wrap:wrap;}
+.dist-legend span{font-size:9px;color:var(--muted);}
+/* violation list */
+.report-list{overflow-y:auto;flex:1;display:flex;flex-direction:column;gap:6px;min-height:0;}
+.report-item{border:1px solid var(--border);border-radius:6px;padding:6px;background:#0e1117;}
+.report-item img{width:100%;border-radius:4px;display:block;}
+.report-item .meta{font-size:10px;color:var(--muted);margin-top:4px;display:flex;justify-content:space-between;align-items:center;}
+.empty{color:var(--muted);font-size:12px;text-align:center;padding:20px 0;}
+</style>
+</head>
+<body>
+<h1>📵 Proctoring — Phone + Gaze + Behavioral Analysis</h1>
+<div class="sub">YOLO11n (phone/intruder) + MediaPipe FaceMesh (gaze) + behavioral timeline analysis. All local, nothing uploaded.</div>
+
+<div class="layout">
+
+  <!-- VIDEO -->
+  <div class="video-wrap">
+    <video id="video" autoplay muted playsinline></video>
+    <canvas id="overlay"></canvas>
+    <div id="badge" class="badge ok">Initializing…</div>
+    <div class="stats">
+      <span id="fpsStat">FPS: --</span>
+      <span id="infStat">YOLO: --ms</span>
+      <span id="gazeStatEl">Gaze: --</span>
+      <span id="violCount">Violations: 0</span>
+      <span id="sessionTime">Session: 0:00</span>
+    </div>
+  </div>
+
+  <!-- PANEL -->
+  <div class="panel">
+
+    <!-- controls -->
+    <div>
+      <h2>⚙️ Controls</h2>
+      <div class="controls">
+        <button id="startBtn" disabled>Start Camera</button>
+        <button id="stopBtn" class="secondary" disabled>Stop</button>
+        <button id="pdfBtn" class="secondary" disabled>⬇ Download PDF Report</button>
+      </div>
+      <div class="row" style="margin-top:8px;">
+        <div>
+          <label>Confidence: <span id="confVal">0.45</span></label>
+          <input type="range" id="confSlider" min="0.1" max="0.9" step="0.05" value="0.45">
+        </div>
+        <div>
+          <label>Detect interval: <span id="intervalVal">150</span>ms</label>
+          <input type="range" id="intervalSlider" min="80" max="400" step="10" value="150">
+        </div>
+        <div>
+          <label>Gaze thresh: <span id="gazeThreshVal">0.32</span></label>
+          <input type="range" id="gazeThreshSlider" min="0.1" max="0.48" step="0.01" value="0.32">
+        </div>
+      </div>
+      <div id="status">Loading YOLO…</div>
+    </div>
+
+    <!-- suspicion score -->
+    <div class="score-wrap">
+      <div class="score-header">
+        <span class="score-label">Suspicion Score</span>
+        <span class="risk-badge risk-LOW" id="riskBadge">LOW</span>
+      </div>
+      <div class="score-bar"><div class="score-bar-fill" id="scoreFill" style="width:0%;background:#22c55e;"></div></div>
+      <div class="score-value" id="scoreVal">0<span style="font-size:13px;color:var(--muted);">/100</span></div>
+    </div>
+
+    <!-- attention metrics -->
+    <div>
+      <h2>📊 Behavioral Metrics</h2>
+      <div class="metrics-grid">
+        <div class="metric-box"><div class="val" id="mAttention">--%</div><div class="lbl">Attention (60s)</div></div>
+        <div class="metric-box"><div class="val" id="mAwayFreq">--</div><div class="lbl">Away-looks/min</div></div>
+        <div class="metric-box"><div class="val" id="mAvgDur">--s</div><div class="lbl">Avg away duration</div></div>
+        <div class="metric-box"><div class="val" id="mViolRate">--</div><div class="lbl">Violations/min</div></div>
+      </div>
+      <!-- gaze distribution bar -->
+      <div style="margin-top:8px;">
+        <div style="font-size:10px;color:var(--muted);margin-bottom:3px;">Gaze distribution (full session)</div>
+        <div class="dist-bar">
+          <div class="dist-center" id="distCenter" style="width:100%;"></div>
+          <div class="dist-left"   id="distLeft"   style="width:0%;"></div>
+          <div class="dist-right"  id="distRight"  style="width:0%;"></div>
+          <div class="dist-down"   id="distDown"   style="width:0%;"></div>
+        </div>
+        <div class="dist-legend">
+          <span>🟢 Center</span><span>🔵 Left</span><span>🟣 Right</span><span>🟡 Down</span>
+        </div>
+      </div>
+      <!-- gaze bar -->
+      <div class="gaze-bar-wrap">
+        <div class="gaze-bar-label">Live gaze (left ◀ · center · ▶ right)</div>
+        <div class="gaze-bar"><div class="gaze-bar-fill" id="gazeBarFill"></div><div class="gaze-center-line"></div></div>
+      </div>
+    </div>
+
+    <!-- violations -->
+    <div style="min-height:0;display:flex;flex-direction:column;flex:1;">
+      <h2>📋 Violations <span class="pill" id="reportCountPill">0</span>
+        <span style="font-size:10px;color:var(--muted);margin-left:6px;">
+          <span class="tag phone">PHONE</span>
+          <span class="tag gaze">GAZE</span>
+          <span class="tag intruder">INTRUDER</span>
+        </span>
+      </h2>
+      <div class="report-list" id="reportList"><div class="empty">No violations yet.</div></div>
+    </div>
+
+  </div>
+</div>
+
+<script>
+/* ================================================================
+   CONFIG
+================================================================ */
+const MODEL_URL          = "yolo11n.onnx";
+const MODEL_INPUT_SIZE   = 320;
+const PHONE_CLASS_ID     = 67;
+const PERSON_CLASS_ID    = 0;
+const INTRUDER_THRESHOLD = 2;
+const PERSIST_MS         = 1000;
+const COOLDOWN_MS        = 2000;
+const GAZE_GRACE_MS      = 400;
+const GAZE_DOWN_THRESH   = 0.65;
+// Behavioral analysis
+const TIMELINE_INTERVAL_MS = 1000;  // record a behavioral snapshot every 1 second
+const ATTENTION_WINDOW_S   = 60;    // rolling attention window in seconds
+
+/* ================================================================
+   LANDMARK INDICES
+================================================================ */
+const L_EYE_LEFT=33,L_EYE_RIGHT=133,R_EYE_LEFT=362,R_EYE_RIGHT=263;
+const L_EYE_TOP=159,L_EYE_BOTTOM=145,R_EYE_TOP=386,R_EYE_BOTTOM=374;
+const L_IRIS=468,R_IRIS=473;
+// Head pitch landmarks
+const NOSE_TIP=1,FOREHEAD=10,CHIN=152;
+const HEAD_PITCH_DOWN_THRESHOLD=0.65; // pitch_ratio above this = head pitched down
+
+/* ================================================================
+   STATE
+================================================================ */
+let yoloSession=null,isInferring=false,detLoopHandle=null,loggedShape=false;
+let currentPhoneBoxes=[],currentPersonBoxes=[];
+let faceMesh=null,faceMeshReady=false;
+let currentGazeRatio=0.5,currentGazeVertical=0.5,currentHeadPitch=0.5,currentLandmarks=null;
+let stream=null,running=false,renderHandle=null;
+let frameCount=0,lastFpsTime=performance.now();
+let sessionStartTime=null;
+
+const vState={
+  phone:   {firstSeenAt:null,lastViolationAt:0},
+  gaze:    {firstSeenAt:null,lastViolationAt:0,lastSidewaysAt:0},
+  intruder:{firstSeenAt:null,lastViolationAt:0}
+};
+let violations=[];
+
+/* ================================================================
+   BEHAVIORAL TIMELINE
+   Every TIMELINE_INTERVAL_MS we push a snapshot:
+   { t, gaze, gazeRatioH, gazeRatioV, phoneVisible, personCount }
+================================================================ */
+let behaviorTimeline = [];   // full session snapshots
+let timelineHandle   = null;
+
+// Gaze away-event tracking (for avg duration & frequency)
+let currentAwayEvent   = null;  // { startT, dir } — null when gaze is CENTER
+let awayEvents         = [];    // { startT, endT, dir, durationMs }
+
+/* ================================================================
+   DOM
+================================================================ */
+const video=document.getElementById('video');
+const overlay=document.getElementById('overlay');
+const ctx=overlay.getContext('2d');
+const badge=document.getElementById('badge');
+const fpsStat=document.getElementById('fpsStat');
+const infStat=document.getElementById('infStat');
+const gazeStatEl=document.getElementById('gazeStatEl');
+const violCountEl=document.getElementById('violCount');
+const sessionTimeEl=document.getElementById('sessionTime');
+const statusEl=document.getElementById('status');
+const reportList=document.getElementById('reportList');
+const reportCountPill=document.getElementById('reportCountPill');
+const startBtn=document.getElementById('startBtn');
+const stopBtn=document.getElementById('stopBtn');
+const pdfBtn=document.getElementById('pdfBtn');
+const confSlider=document.getElementById('confSlider');
+const confVal=document.getElementById('confVal');
+const intervalSlider=document.getElementById('intervalSlider');
+const intervalVal=document.getElementById('intervalVal');
+const gazeThreshSlider=document.getElementById('gazeThreshSlider');
+const gazeThreshVal=document.getElementById('gazeThreshVal');
+const gazeBarFill=document.getElementById('gazeBarFill');
+// metrics
+const mAttention=document.getElementById('mAttention');
+const mAwayFreq=document.getElementById('mAwayFreq');
+const mAvgDur=document.getElementById('mAvgDur');
+const mViolRate=document.getElementById('mViolRate');
+const scoreFill=document.getElementById('scoreFill');
+const scoreVal=document.getElementById('scoreVal');
+const riskBadge=document.getElementById('riskBadge');
+const distCenter=document.getElementById('distCenter');
+const distLeft=document.getElementById('distLeft');
+const distRight=document.getElementById('distRight');
+const distDown=document.getElementById('distDown');
+
+let CONF_THRESHOLD=parseFloat(confSlider.value);
+let DETECTION_INTERVAL=parseInt(intervalSlider.value);
+let GAZE_THRESH=parseFloat(gazeThreshSlider.value);
+
+confSlider.addEventListener('input',()=>{CONF_THRESHOLD=parseFloat(confSlider.value);confVal.textContent=CONF_THRESHOLD.toFixed(2);});
+intervalSlider.addEventListener('input',()=>{DETECTION_INTERVAL=parseInt(intervalSlider.value);intervalVal.textContent=DETECTION_INTERVAL;});
+gazeThreshSlider.addEventListener('input',()=>{GAZE_THRESH=parseFloat(gazeThreshSlider.value);gazeThreshVal.textContent=GAZE_THRESH.toFixed(2);});
+
+/* ================================================================
+   ONNX / YOLO
+================================================================ */
+ort.env.wasm.numThreads=navigator.hardwareConcurrency?Math.min(4,navigator.hardwareConcurrency):2;
+ort.env.wasm.simd=true;
+ort.env.wasm.wasmPaths="https://cdnjs.cloudflare.com/ajax/libs/onnxruntime-web/1.18.0/";
+console.log("crossOriginIsolated:",window.crossOriginIsolated);
+
+async function loadYOLO(){
+  try{
+    statusEl.textContent="Loading YOLO model…";
+    yoloSession=await ort.InferenceSession.create(MODEL_URL,{executionProviders:["wasm"],graphOptimizationLevel:"all"});
+    statusEl.textContent="YOLO ✓ — loading FaceMesh…";
+    await loadFaceMesh();
+  }catch(err){statusEl.textContent="❌ YOLO: "+err.message;console.error(err);}
+}
+
+/* ================================================================
+   MEDIAPIPE FACEMESH
+================================================================ */
+function loadFaceMesh(){
+  return new Promise(resolve=>{
+    faceMesh=new FaceMesh({locateFile:f=>`https://cdn.jsdelivr.net/npm/@mediapipe/face_mesh@0.4/${f}`});
+    faceMesh.setOptions({maxNumFaces:1,refineLandmarks:true,minDetectionConfidence:0.5,minTrackingConfidence:0.5});
+    faceMesh.onResults(results=>{
+      if(results.multiFaceLandmarks?.length>0){
+        currentLandmarks=results.multiFaceLandmarks[0];
+        currentGazeRatio=computeGazeRatio(currentLandmarks);
+        currentGazeVertical=computeVerticalGazeRatio(currentLandmarks);
+        currentHeadPitch=computeHeadPitch(currentLandmarks);
+      }else{
+        currentLandmarks=null;
+        currentGazeRatio=0.5;currentGazeVertical=0.5;currentHeadPitch=0.5;
+      }
+    });
+    faceMesh.initialize().then(()=>{
+      faceMeshReady=true;
+      statusEl.textContent="YOLO ✓  FaceMesh ✓ — Click Start Camera";
+      startBtn.disabled=false;resolve();
+    }).catch(err=>{
+      statusEl.textContent="⚠️ FaceMesh failed — YOLO-only mode";
+      console.warn(err);startBtn.disabled=false;resolve();
+    });
+  });
+}
+
+/* ================================================================
+   GAZE COMPUTATION
+================================================================ */
+function computeGazeRatio(lm){
+  const lL=lm[L_EYE_LEFT],lR=lm[L_EYE_RIGHT],lI=lm[L_IRIS];
+  const rL=lm[R_EYE_LEFT],rR=lm[R_EYE_RIGHT],rI=lm[R_IRIS];
+  const lW=lR.x-lL.x,rW=rR.x-rL.x;
+  return ((lW>0.001?(lI.x-lL.x)/lW:0.5)+(rW>0.001?(rI.x-rL.x)/rW:0.5))/2;
+}
+function computeVerticalGazeRatio(lm){
+  const lT=lm[L_EYE_TOP],lB=lm[L_EYE_BOTTOM],lI=lm[L_IRIS];
+  const rT=lm[R_EYE_TOP],rB=lm[R_EYE_BOTTOM],rI=lm[R_IRIS];
+  const lH=lB.y-lT.y,rH=rB.y-rT.y;
+  return ((lH>0.001?(lI.y-lT.y)/lH:0.5)+(rH>0.001?(rI.y-rT.y)/rH:0.5))/2;
+}
+// Head pitch: (nose_y - forehead_y) / (chin_y - forehead_y)
+// ~0.5 = straight ahead | >HEAD_PITCH_DOWN_THRESHOLD = head tilted down
+// Used alongside vertical iris tracking — catches head-down even when iris is occluded
+function computeHeadPitch(lm){
+  const nose=lm[NOSE_TIP],fore=lm[FOREHEAD],chin=lm[CHIN];
+  const fH=chin.y-fore.y;
+  return fH>0.01?(nose.y-fore.y)/fH:0.5;
+}
+function gazeDirection(ratio){
+  // DOWN: either iris shifted down inside eye OR head pitched forward
+  if(currentGazeVertical>GAZE_DOWN_THRESH||currentHeadPitch>HEAD_PITCH_DOWN_THRESHOLD) return "DOWN";
+  if(ratio<GAZE_THRESH)  return "LEFT";
+  if(ratio>1-GAZE_THRESH) return "RIGHT";
+  return "CENTER";
+}
+
+/* ================================================================
+   CAMERA
+================================================================ */
+async function startCamera(){
+  try{
+    stream=await navigator.mediaDevices.getUserMedia({video:{width:{ideal:640},height:{ideal:480},frameRate:{ideal:30,max:45}},audio:false});
+    video.srcObject=stream;
+    await video.play();
+    overlay.width=video.videoWidth;
+    overlay.height=video.videoHeight;
+    running=true;
+    sessionStartTime=performance.now();
+    startBtn.disabled=true;stopBtn.disabled=false;pdfBtn.disabled=true;
+    badge.textContent="Monitoring…";badge.className="badge ok";
+    // reset state
+    behaviorTimeline=[];awayEvents=[];currentAwayEvent=null;violations=[];
+    reportList.innerHTML='<div class="empty">No violations yet.</div>';
+    violCountEl.textContent="Violations: 0";reportCountPill.textContent="0";
+    renderLoop();yoloLoop();faceMeshLoop();timelineLoop();
+  }catch(err){statusEl.textContent="❌ Camera: "+err.message;}
+}
+
+function stopCamera(){
+  running=false;
+  if(stream)stream.getTracks().forEach(t=>t.stop());
+  cancelAnimationFrame(renderHandle);
+  clearTimeout(detLoopHandle);
+  clearTimeout(timelineHandle);
+  if(currentAwayEvent){
+    awayEvents.push({...currentAwayEvent,endT:performance.now(),durationMs:performance.now()-currentAwayEvent.startT});
+    currentAwayEvent=null;
+  }
+  startBtn.disabled=false;stopBtn.disabled=true;pdfBtn.disabled=false;
+  badge.textContent="Session ended — click ⬇ Download PDF Report";badge.className="badge warn";
+}
+
+/* ================================================================
+   FACEMESH LOOP
+================================================================ */
+async function faceMeshLoop(){
+  if(!running)return;
+  if(faceMeshReady&&faceMesh&&video.readyState>=2)await faceMesh.send({image:video});
+  setTimeout(faceMeshLoop,33);
+}
+
+/* ================================================================
+   YOLO PREPROCESSING
+================================================================ */
+const preCanvas=document.createElement('canvas');
+preCanvas.width=MODEL_INPUT_SIZE;preCanvas.height=MODEL_INPUT_SIZE;
+const preCtx=preCanvas.getContext('2d',{willReadFrequently:true});
+
+function preprocess(videoEl){
+  const vw=videoEl.videoWidth,vh=videoEl.videoHeight;
+  const scale=Math.min(MODEL_INPUT_SIZE/vw,MODEL_INPUT_SIZE/vh);
+  const nw=Math.round(vw*scale),nh=Math.round(vh*scale);
+  const padX=(MODEL_INPUT_SIZE-nw)/2,padY=(MODEL_INPUT_SIZE-nh)/2;
+  preCtx.fillStyle="rgb(114,114,114)";preCtx.fillRect(0,0,MODEL_INPUT_SIZE,MODEL_INPUT_SIZE);
+  preCtx.drawImage(videoEl,0,0,vw,vh,padX,padY,nw,nh);
+  const{data}=preCtx.getImageData(0,0,MODEL_INPUT_SIZE,MODEL_INPUT_SIZE);
+  const size=MODEL_INPUT_SIZE*MODEL_INPUT_SIZE;
+  const f=new Float32Array(size*3);
+  for(let i=0;i<size;i++){f[i]=data[i*4]/255;f[size+i]=data[i*4+1]/255;f[2*size+i]=data[i*4+2]/255;}
+  return{tensor:new ort.Tensor('float32',f,[1,3,MODEL_INPUT_SIZE,MODEL_INPUT_SIZE]),scale,padX,padY,vw,vh};
+}
+
+/* ================================================================
+   YOLO POSTPROCESSING
+================================================================ */
+function postprocess(output,meta){
+  const dims=output.dims;
+  if(!loggedShape){console.log("[YOLO] dims:",dims);loggedShape=true;}
+  const N=dims[2];const data=output.data;
+  const phones=[],persons=[];
+  for(let i=0;i<N;i++){
+    const ps=data[(4+PHONE_CLASS_ID)*N+i];
+    if(ps>=CONF_THRESHOLD){const b=extractBox(data,N,i,meta,ps);if(b)phones.push(b);}
+    const rs=data[(4+PERSON_CLASS_ID)*N+i];
+    if(rs>=CONF_THRESHOLD){const b=extractBox(data,N,i,meta,rs);if(b)persons.push(b);}
+  }
+  return{phones:nms(phones,0.45),persons:nms(persons,0.45)};
+}
+function extractBox(data,N,i,meta,score){
+  const cx=data[0*N+i],cy=data[1*N+i],w=data[2*N+i],h=data[3*N+i];
+  let x1=(cx-w/2-meta.padX)/meta.scale,y1=(cy-h/2-meta.padY)/meta.scale;
+  let x2=(cx+w/2-meta.padX)/meta.scale,y2=(cy+h/2-meta.padY)/meta.scale;
+  x1=Math.max(0,x1);y1=Math.max(0,y1);x2=Math.min(meta.vw,x2);y2=Math.min(meta.vh,y2);
+  if(x2<=x1||y2<=y1)return null;
+  return{x1,y1,x2,y2,score};
+}
+function iou(a,b){
+  const x1=Math.max(a.x1,b.x1),y1=Math.max(a.y1,b.y1),x2=Math.min(a.x2,b.x2),y2=Math.min(a.y2,b.y2);
+  const inter=Math.max(0,x2-x1)*Math.max(0,y2-y1);
+  return inter/((a.x2-a.x1)*(a.y2-a.y1)+(b.x2-b.x1)*(b.y2-b.y1)-inter+1e-6);
+}
+function nms(boxes,thresh){
+  boxes.sort((a,b)=>b.score-a.score);
+  const kept=[],used=new Array(boxes.length).fill(false);
+  for(let i=0;i<boxes.length;i++){if(used[i])continue;kept.push(boxes[i]);for(let j=i+1;j<boxes.length;j++){if(!used[j]&&iou(boxes[i],boxes[j])>thresh)used[j]=true;}}
+  return kept;
+}
+
+/* ================================================================
+   YOLO LOOP
+================================================================ */
+async function yoloLoop(){
+  if(!running||isInferring){detLoopHandle=setTimeout(yoloLoop,DETECTION_INTERVAL);return;}
+  isInferring=true;
+  const t0=performance.now();
+  try{
+    const meta=preprocess(video);
+    const out=await yoloSession.run({[yoloSession.inputNames[0]]:meta.tensor});
+    const res=postprocess(out[yoloSession.outputNames[0]],meta);
+    currentPhoneBoxes=res.phones;currentPersonBoxes=res.persons;
+    infStat.textContent=`YOLO:${(performance.now()-t0).toFixed(0)}ms`;
+    checkPhoneViolation(currentPhoneBoxes);
+    checkIntruderViolation(currentPersonBoxes);
+  }catch(err){console.error(err);infStat.textContent="YOLO:ERR";}
+  isInferring=false;
+  if(running)detLoopHandle=setTimeout(yoloLoop,DETECTION_INTERVAL);
+}
+
+/* ================================================================
+   VIOLATION CHECKS
+================================================================ */
+function checkPhoneViolation(boxes){
+  const now=performance.now();const s=vState.phone;
+  if(boxes.length>0){
+    if(!s.firstSeenAt)s.firstSeenAt=now;
+    if(now-s.firstSeenAt>=PERSIST_MS&&now-s.lastViolationAt>COOLDOWN_MS){
+      recordViolation("PHONE",boxes[0].score,boxes);s.lastViolationAt=now;s.firstSeenAt=null;
+    }
+  }else s.firstSeenAt=null;
+}
+function checkIntruderViolation(persons){
+  const now=performance.now();const s=vState.intruder;
+  if(persons.length>=INTRUDER_THRESHOLD){
+    if(!s.firstSeenAt)s.firstSeenAt=now;
+    if(now-s.firstSeenAt>=PERSIST_MS&&now-s.lastViolationAt>COOLDOWN_MS){
+      recordViolation("INTRUDER",null,null,null,persons);s.lastViolationAt=now;s.firstSeenAt=null;
+    }
+  }else s.firstSeenAt=null;
+}
+function checkGazeViolation(){
+  const dir=gazeDirection(currentGazeRatio);
+  const sideways=dir==="LEFT"||dir==="RIGHT"||dir==="DOWN";
+  const now=performance.now();const s=vState.gaze;
+  if(sideways&&currentLandmarks!==null){
+    s.lastSidewaysAt=now;
+    if(!s.firstSeenAt)s.firstSeenAt=now;
+    const elapsed=now-s.firstSeenAt;
+    if(elapsed>=PERSIST_MS&&now-s.lastViolationAt>COOLDOWN_MS){
+      recordViolation("GAZE",null,null,dir);s.lastViolationAt=now;s.firstSeenAt=null;
+    }
+    return{sideways:true,elapsed,dir};
+  }else{
+    if(now-s.lastSidewaysAt>GAZE_GRACE_MS)s.firstSeenAt=null;
+    return{sideways:false,elapsed:s.firstSeenAt?now-s.firstSeenAt:0,dir};
+  }
+}
+
+/* ================================================================
+   RECORD VIOLATION
+================================================================ */
+function recordViolation(type,confidence,boxes,gazeDir,personBoxes){
+  const snap=document.createElement('canvas');
+  snap.width=video.videoWidth;snap.height=video.videoHeight;
+  const sc=snap.getContext('2d');sc.drawImage(video,0,0);
+  if(type==="PHONE"&&boxes)boxes.forEach(b=>{
+    sc.strokeStyle="#ef4444";sc.lineWidth=3;sc.strokeRect(b.x1,b.y1,b.x2-b.x1,b.y2-b.y1);
+    sc.fillStyle="#ef4444";sc.font="bold 15px sans-serif";
+    sc.fillText(`phone ${(b.score*100).toFixed(0)}%`,b.x1,Math.max(14,b.y1-5));
+  });
+  if(type==="GAZE"){
+    sc.fillStyle="#a855f7";sc.font="bold 20px sans-serif";sc.textAlign="center";
+    sc.fillText(`👀 Eyes ${gazeDir}`,snap.width/2,36);sc.textAlign="left";
+  }
+  if(type==="INTRUDER"&&personBoxes){
+    personBoxes.forEach((b,i)=>{
+      sc.strokeStyle="#f97316";sc.lineWidth=3;sc.strokeRect(b.x1,b.y1,b.x2-b.x1,b.y2-b.y1);
+      sc.fillStyle="#f97316";sc.font="bold 15px sans-serif";
+      sc.fillText(`Person ${i+1} ${(b.score*100).toFixed(0)}%`,b.x1,Math.max(14,b.y1-5));
+    });
+    sc.fillStyle="#f97316";sc.font="bold 18px sans-serif";sc.textAlign="center";
+    sc.fillText(`🚨 INTRUDER`,snap.width/2,36);sc.textAlign="left";
+  }
+  const sessionSec=sessionStartTime?(performance.now()-sessionStartTime)/1000:0;
+  const entry={
+    id:violations.length+1,type,
+    timestamp:new Date().toISOString(),
+    sessionSecond:Math.round(sessionSec),
+    confidence:type==="PHONE"?confidence:null,
+    gazeDirection:gazeDir||null,
+    personCount:type==="INTRUDER"?personBoxes.length:null,
+    image:snap.toDataURL('image/jpeg',0.75)
+  };
+  violations.push(entry);
+  violCountEl.textContent=`Violations: ${violations.length}`;
+  reportCountPill.textContent=violations.length;
+  addReportItem(entry);
+}
+function addReportItem(entry){
+  if(reportList.querySelector('.empty'))reportList.innerHTML='';
+  const tagHtml=entry.type==="PHONE"
+    ?`<span class="tag phone">PHONE</span>${(entry.confidence*100).toFixed(0)}%`
+    :entry.type==="GAZE"
+    ?`<span class="tag gaze">GAZE</span>${entry.gazeDirection}`
+    :`<span class="tag intruder">INTRUDER</span>${entry.personCount}p`;
+  const div=document.createElement('div');div.className='report-item';
+  div.innerHTML=`<img src="${entry.image}"><div class="meta"><span>${tagHtml}</span><span>${new Date(entry.timestamp).toLocaleTimeString()}</span></div>`;
+  reportList.prepend(div);
+}
+
+/* ================================================================
+   BEHAVIORAL TIMELINE LOOP
+   Records one snapshot per second. Tracks away-look events.
+================================================================ */
+function timelineLoop(){
+  if(!running)return;
+  const now=performance.now();
+  const dir=gazeDirection(currentGazeRatio);
+  const sessionSec=Math.round((now-sessionStartTime)/1000);
+
+  // Away-event tracking
+  if(dir!=="CENTER"){
+    if(!currentAwayEvent)currentAwayEvent={startT:now,dir};
+  }else{
+    if(currentAwayEvent){
+      const dur=now-currentAwayEvent.startT;
+      if(dur>200)awayEvents.push({startT:currentAwayEvent.startT,endT:now,dir:currentAwayEvent.dir,durationMs:dur,sessionSec});
+      currentAwayEvent=null;
+    }
+  }
+
+  behaviorTimeline.push({
+    t:sessionSec,
+    gaze:dir,
+    gazeH:parseFloat(currentGazeRatio.toFixed(3)),
+    gazeV:parseFloat(currentGazeVertical.toFixed(3)),
+    phoneVisible:currentPhoneBoxes.length>0,
+    personCount:currentPersonBoxes.length,
+    faceVisible:currentLandmarks!==null
+  });
+
+  updateBehaviorMetrics();
+  timelineHandle=setTimeout(timelineLoop,TIMELINE_INTERVAL_MS);
+}
+
+/* ================================================================
+   BEHAVIORAL METRICS COMPUTATION
+   All formulas described in the system documentation.
+================================================================ */
+function computeMetrics(){
+  const totalSnapshots=behaviorTimeline.length;
+  if(totalSnapshots===0)return null;
+
+  const sessionMinutes=totalSnapshots/60;
+
+  // --- GAZE DISTRIBUTION ---
+  // Formula: direction_pct = count(dir) / total × 100
+  let cCenter=0,cLeft=0,cRight=0,cDown=0;
+  behaviorTimeline.forEach(s=>{
+    if(s.gaze==="CENTER")cCenter++;
+    else if(s.gaze==="LEFT")cLeft++;
+    else if(s.gaze==="RIGHT")cRight++;
+    else if(s.gaze==="DOWN")cDown++;
+  });
+  const centerPct=cCenter/totalSnapshots*100;
+  const leftPct=cLeft/totalSnapshots*100;
+  const rightPct=cRight/totalSnapshots*100;
+  const downPct=cDown/totalSnapshots*100;
+  const awayPct=leftPct+rightPct+downPct;
+
+  // --- ROLLING ATTENTION (last 60s) ---
+  // Formula: attention = center_frames_in_window / window_size × 100
+  const windowSize=Math.min(totalSnapshots,ATTENTION_WINDOW_S);
+  const windowSlice=behaviorTimeline.slice(-windowSize);
+  const rollingCenter=windowSlice.filter(s=>s.gaze==="CENTER").length;
+  const rollingAttention=rollingCenter/windowSlice.length*100;
+
+  // --- AWAY-LOOK FREQUENCY ---
+  // Formula: away_freq = total_away_events / session_minutes
+  const awayFreq=sessionMinutes>0?awayEvents.length/sessionMinutes:0;
+
+  // --- AVERAGE AWAY DURATION ---
+  // Formula: avg_away_dur = sum(event.durationMs) / count(events) / 1000
+  const avgAwayDuration=awayEvents.length>0
+    ?awayEvents.reduce((s,e)=>s+e.durationMs,0)/awayEvents.length/1000:0;
+
+  // --- VIOLATION RATE ---
+  // Formula: violation_rate = total_violations / session_minutes
+  const violationRate=sessionMinutes>0?violations.length/sessionMinutes:0;
+
+  // --- VIOLATION CLUSTERING ---
+  // Cluster = 3+ violations within any 120s window
+  let clusterCount=0;
+  for(let i=0;i<violations.length;i++){
+    const t0=new Date(violations[i].timestamp).getTime();
+    let inWindow=1;
+    for(let j=i+1;j<violations.length;j++){
+      if(new Date(violations[j].timestamp).getTime()-t0<=120000)inWindow++;
+    }
+    if(inWindow>=3)clusterCount++;
+  }
+  const burstScore=sessionMinutes>0?clusterCount/sessionMinutes:0;
+
+  // --- BEHAVIORAL CONSISTENCY ---
+  // Formula: std_dev of per-minute attention scores
+  // consistency = 1 - (std_dev / 100)
+  const minuteAttentions=[];
+  const minuteCount=Math.floor(totalSnapshots/60);
+  for(let m=0;m<minuteCount;m++){
+    const slice=behaviorTimeline.slice(m*60,(m+1)*60);
+    const mCenter=slice.filter(s=>s.gaze==="CENTER").length;
+    minuteAttentions.push(mCenter/slice.length*100);
+  }
+  let consistency=1;
+  if(minuteAttentions.length>1){
+    const mean=minuteAttentions.reduce((a,b)=>a+b,0)/minuteAttentions.length;
+    const variance=minuteAttentions.reduce((a,b)=>a+(b-mean)**2,0)/minuteAttentions.length;
+    const stdDev=Math.sqrt(variance);
+    consistency=1-(stdDev/100);
+  }
+
+  // --- SUSPICION SCORE (0–100) ---
+  // Weighted formula:
+  //   away_pct × 0.30         — how often looking away
+  //   away_freq_norm × 0.25   — how frequently (norm: 0 at 0/min, 1 at 20+/min)
+  //   avg_dur_norm × 0.20     — how long each look (norm: 0 at 0s, 1 at 5s+)
+  //   violation_rate_norm × 0.25 — actual logged violations (norm: 0 at 0, 1 at 5+/min)
+  const awayPctNorm        = Math.min(awayPct/100,1);
+  const awayFreqNorm       = Math.min(awayFreq/20,1);
+  const avgDurNorm         = Math.min(avgAwayDuration/5,1);
+  const violRateNorm       = Math.min(violationRate/5,1);
+  const rawScore=(awayPctNorm*30)+(awayFreqNorm*25)+(avgDurNorm*20)+(violRateNorm*25);
+  const suspicionScore=Math.min(Math.round(rawScore),100);
+
+  // --- RISK LEVEL ---
+  const riskLevel=suspicionScore<25?"LOW":suspicionScore<50?"MEDIUM":suspicionScore<75?"HIGH":"CRITICAL";
+
+  // --- VERDICT ---
+  const verdict=suspicionScore>=50
+    ?"SUSPICIOUS — Behavioral patterns indicate probable cheating activity."
+    :suspicionScore>=25
+    ?"BORDERLINE — Some anomalies detected, recommend manual review."
+    :"CLEAN — Behavioral patterns appear normal for an exam session.";
+
+  return{
+    sessionMinutes,totalSnapshots,
+    gaze:{centerPct,leftPct,rightPct,downPct,awayPct},
+    rollingAttention,awayFreq,avgAwayDuration,
+    violationRate,clusterCount,burstScore,consistency,
+    awayPctNorm,awayFreqNorm,avgDurNorm,violRateNorm,
+    suspicionScore,riskLevel,verdict,
+    phoneViolations:violations.filter(v=>v.type==="PHONE").length,
+    gazeViolations:violations.filter(v=>v.type==="GAZE").length,
+    intruderViolations:violations.filter(v=>v.type==="INTRUDER").length,
+  };
+}
+
+function updateBehaviorMetrics(){
+  const m=computeMetrics();if(!m)return;
+
+  // update UI
+  mAttention.textContent=m.rollingAttention.toFixed(0)+"%";
+  mAttention.style.color=m.rollingAttention>70?"#22c55e":m.rollingAttention>50?"#f59e0b":"#ef4444";
+  mAwayFreq.textContent=m.awayFreq.toFixed(1);
+  mAwayFreq.style.color=m.awayFreq<8?"#22c55e":m.awayFreq<15?"#f59e0b":"#ef4444";
+  mAvgDur.textContent=m.avgAwayDuration.toFixed(1)+"s";
+  mAvgDur.style.color=m.avgAwayDuration<1.5?"#22c55e":m.avgAwayDuration<3?"#f59e0b":"#ef4444";
+  mViolRate.textContent=m.violationRate.toFixed(1)+"/m";
+  mViolRate.style.color=m.violationRate===0?"#22c55e":m.violationRate<2?"#f59e0b":"#ef4444";
+
+  // gaze distribution bar
+  distCenter.style.width=m.gaze.centerPct.toFixed(1)+"%";
+  distLeft.style.width=m.gaze.leftPct.toFixed(1)+"%";
+  distRight.style.width=m.gaze.rightPct.toFixed(1)+"%";
+  distDown.style.width=m.gaze.downPct.toFixed(1)+"%";
+
+  // suspicion score
+  const s=m.suspicionScore;
+  scoreFill.style.width=s+"%";
+  scoreFill.style.background=s<25?"#22c55e":s<50?"#f59e0b":s<75?"#ef4444":"#7f1d1d";
+  scoreVal.innerHTML=`${s}<span style="font-size:13px;color:var(--muted);">/100</span>`;
+  riskBadge.textContent=m.riskLevel;
+  riskBadge.className=`risk-badge risk-${m.riskLevel}`;
+
+  // session timer
+  if(sessionStartTime){
+    const sec=Math.round((performance.now()-sessionStartTime)/1000);
+    sessionTimeEl.textContent=`Session: ${Math.floor(sec/60)}:${String(sec%60).padStart(2,'0')}`;
+  }
+}
+
+/* ================================================================
+   RENDER LOOP
+================================================================ */
+function renderLoop(){
+  if(!running)return;
+  ctx.clearRect(0,0,overlay.width,overlay.height);
+
+  // Phone boxes
+  currentPhoneBoxes.forEach(b=>{
+    ctx.strokeStyle="#ef4444";ctx.lineWidth=2;ctx.strokeRect(b.x1,b.y1,b.x2-b.x1,b.y2-b.y1);
+    ctx.fillStyle="#ef4444";ctx.font="bold 12px sans-serif";
+    ctx.fillText(`📱${(b.score*100).toFixed(0)}%`,b.x1+2,Math.max(12,b.y1-4));
+  });
+
+  // Person boxes (only when 2+)
+  if(currentPersonBoxes.length>=INTRUDER_THRESHOLD){
+    currentPersonBoxes.forEach((b,i)=>{
+      ctx.strokeStyle="#f97316";ctx.lineWidth=2;ctx.strokeRect(b.x1,b.y1,b.x2-b.x1,b.y2-b.y1);
+      ctx.fillStyle="#f97316";ctx.font="bold 12px sans-serif";
+      ctx.fillText(`🧑${i+1} ${(b.score*100).toFixed(0)}%`,b.x1+2,Math.max(12,b.y1-4));
+    });
+  }
+
+  // Gaze overlay
+  if(currentLandmarks){
+    const W=overlay.width,H=overlay.height;
+    [[L_IRIS,"#a855f7"],[R_IRIS,"#a855f7"]].forEach(([idx,c])=>{
+      const p=currentLandmarks[idx];
+      ctx.beginPath();ctx.arc(p.x*W,p.y*H,5,0,2*Math.PI);ctx.strokeStyle=c;ctx.lineWidth=2;ctx.stroke();
+    });
+    [L_EYE_LEFT,L_EYE_RIGHT,R_EYE_LEFT,R_EYE_RIGHT].forEach(idx=>{
+      const p=currentLandmarks[idx];
+      ctx.beginPath();ctx.arc(p.x*W,p.y*H,3,0,2*Math.PI);ctx.fillStyle="#a855f7";ctx.fill();
+    });
+    const nose=currentLandmarks[1];
+    const dir=gazeDirection(currentGazeRatio);
+    const arrow=dir==="LEFT"?"◀ LEFT":dir==="RIGHT"?"RIGHT ▶":dir==="DOWN"?"⬇ DOWN":"● CENTER";
+    ctx.font="bold 13px sans-serif";ctx.fillStyle=dir==="CENTER"?"#22c55e":"#a855f7";
+    ctx.fillText(arrow,nose.x*W-28,nose.y*H-48);
+  }
+
+  // Gaze bar
+  gazeBarFill.style.width=(currentGazeRatio*100).toFixed(1)+"%";
+  const dir=gazeDirection(currentGazeRatio);
+  const vl=currentGazeVertical>GAZE_DOWN_THRESH?` iris⬇${currentGazeVertical.toFixed(2)}`:"";
+  const pl=currentHeadPitch>HEAD_PITCH_DOWN_THRESHOLD?` pitch⬇${currentHeadPitch.toFixed(2)}`:"";
+  gazeStatEl.textContent=`Gaze:${dir}(${currentGazeRatio.toFixed(2)}${vl}${pl})`;
+
+  // Gaze violation
+  const{sideways:gs,elapsed:ge,dir:gd}=checkGazeViolation();
+
+  // Badge
+  const pv=currentPhoneBoxes.length>0;
+  const iv=currentPersonBoxes.length>=INTRUDER_THRESHOLD;
+  const pp=vState.phone.firstSeenAt?performance.now()-vState.phone.firstSeenAt:0;
+  const ip=vState.intruder.firstSeenAt?performance.now()-vState.intruder.firstSeenAt:0;
+  const gp=vState.gaze.firstSeenAt?performance.now()-vState.gaze.firstSeenAt:0;
+
+  if(pv&&pp>=PERSIST_MS){badge.textContent="🚨 PHONE — VIOLATION";badge.className="badge bad";}
+  else if(pv){badge.textContent=`⚠️ Phone (${(pp/1000).toFixed(1)}s/1s)`;badge.className="badge warn";}
+  else if(iv&&ip>=PERSIST_MS){badge.textContent=`🚨 INTRUDER ${currentPersonBoxes.length}p`;badge.className="badge intruder";}
+  else if(iv){badge.textContent=`⚠️ ${currentPersonBoxes.length}p (${(ip/1000).toFixed(1)}s/1s)`;badge.className="badge warn";}
+  else if(gs&&gp>=PERSIST_MS){badge.textContent=`🚨 GAZE ${gd} VIOLATION`;badge.className="badge gaze";}
+  else if(gp>0){badge.textContent=`⚠️ Eyes ${gd} (${(gp/1000).toFixed(1)}s/1s)`;badge.className="badge warn";}
+  else{badge.textContent="Monitoring…";badge.className="badge ok";}
+
+  // FPS
+  frameCount++;
+  const now=performance.now();
+  if(now-lastFpsTime>=1000){fpsStat.textContent=`FPS:${frameCount}`;frameCount=0;lastFpsTime=now;}
+
+  renderHandle=requestAnimationFrame(renderLoop);
+}
+
+/* ================================================================
+   PDF REPORT GENERATION
+   Uses jsPDF. Generates a multi-section behavioral report.
+================================================================ */
+async function generatePDFReport(){
+  const{jsPDF}=window.jspdf;
+  const doc=new jsPDF({orientation:'portrait',unit:'mm',format:'a4'});
+  const W=210,M=15;let y=M;
+
+  const metrics=computeMetrics();
+  const now=new Date();
+  const sessionDur=sessionStartTime?Math.round((performance.now()-sessionStartTime)/1000):0;
+
+  // ---- helper functions ----
+  const line=(text,size=10,bold=false,color=[230,237,243])=>{
+    doc.setFontSize(size);
+    doc.setFont('helvetica',bold?'bold':'normal');
+    doc.setTextColor(...color);
+    doc.text(text,M,y);y+=size*0.45+2;
+  };
+  const sectionHeader=(title)=>{
+    y+=3;
+    doc.setFillColor(22,27,34);
+    doc.roundedRect(M-2,y-5,W-2*M+4,8,2,2,'F');
+    doc.setFontSize(11);doc.setFont('helvetica','bold');
+    doc.setTextColor(59,130,246);doc.text(title,M,y);y+=8;
+  };
+  const metricRow=(label,value,note="",colorRGB=[230,237,243])=>{
+    doc.setFontSize(9);doc.setFont('helvetica','normal');doc.setTextColor(139,148,158);
+    doc.text(label,M,y);
+    doc.setFont('helvetica','bold');doc.setTextColor(...colorRGB);
+    doc.text(String(value),M+70,y);
+    if(note){doc.setFont('helvetica','normal');doc.setTextColor(139,148,158);doc.text(note,M+100,y);}
+    y+=5.5;
+  };
+  const checkNewPage=(needed=20)=>{if(y+needed>285){doc.addPage();y=M;}};
+
+  // Background on first page
+  doc.setFillColor(14,17,23);doc.rect(0,0,210,297,'F');
+
+  // ---- HEADER ----
+  doc.setFontSize(18);doc.setFont('helvetica','bold');doc.setTextColor(59,130,246);
+  doc.text("PROCTORING BEHAVIORAL REPORT",M,y);y+=9;
+  doc.setFontSize(9);doc.setFont('helvetica','normal');doc.setTextColor(139,148,158);
+  doc.text(`Generated: ${now.toLocaleString()}   |   Session duration: ${Math.floor(sessionDur/60)}m ${sessionDur%60}s`,M,y);y+=5;
+  doc.setDrawColor(42,49,64);doc.line(M,y,W-M,y);y+=6;
+
+  if(!metrics){
+    line("No data recorded — session too short.",10,false,[239,68,68]);
+    doc.save(`proctoring_report_${Date.now()}.pdf`);return;
+  }
+
+  // ---- VERDICT BOX ----
+  const vColor=metrics.suspicionScore>=50?[239,68,68]:metrics.suspicionScore>=25?[245,158,11]:[34,197,94];
+  doc.setFillColor(22,27,34);doc.roundedRect(M-2,y-2,W-2*M+4,22,3,3,'F');
+  doc.setDrawColor(...vColor);doc.roundedRect(M-2,y-2,W-2*M+4,22,3,3,'S');
+  doc.setFontSize(13);doc.setFont('helvetica','bold');doc.setTextColor(...vColor);
+  doc.text(`RISK LEVEL: ${metrics.riskLevel}   |   Suspicion Score: ${metrics.suspicionScore}/100`,M+2,y+5);
+  doc.setFontSize(9);doc.setFont('helvetica','normal');doc.setTextColor(230,237,243);
+  doc.text(metrics.verdict,M+2,y+13);
+  y+=27;
+
+  // ---- SUSPICION SCORE BREAKDOWN ----
+  sectionHeader("1. SUSPICION SCORE BREAKDOWN");
+  doc.setFontSize(9);doc.setFont('helvetica','normal');doc.setTextColor(139,148,158);
+  doc.text("Formula: S = (away_pct×0.30) + (away_freq_norm×0.25) + (avg_dur_norm×0.20) + (viol_rate_norm×0.25) × 100",M,y);y+=6;
+  const scoreItems=[
+    ["Gaze-away % component (×0.30)",(metrics.awayPctNorm*30).toFixed(1)+" pts",`away ${metrics.gaze.awayPct.toFixed(1)}% of session`],
+    ["Away-look frequency (×0.25)",(metrics.awayFreqNorm*25).toFixed(1)+" pts",`${metrics.awayFreq.toFixed(1)} looks/min`],
+    ["Avg away duration (×0.20)",(metrics.avgDurNorm*20).toFixed(1)+" pts",`${metrics.avgAwayDuration.toFixed(2)}s avg`],
+    ["Violation rate (×0.25)",(metrics.violRateNorm*25).toFixed(1)+" pts",`${metrics.violationRate.toFixed(2)}/min`],
+    ["TOTAL SUSPICION SCORE",`${metrics.suspicionScore} / 100`,`Risk: ${metrics.riskLevel}`],
+  ];
+  scoreItems.forEach(([l,v,n],i)=>{
+    const c=i===4?vColor:[230,237,243];
+    metricRow(l,v,n,c);
+  });
+
+  // ---- GAZE ANALYSIS ----
+  checkNewPage(50);sectionHeader("2. GAZE DISTRIBUTION ANALYSIS");
+  doc.setFontSize(9);doc.setFont('helvetica','normal');doc.setTextColor(139,148,158);
+  doc.text("Formula: direction_pct = count(frames with direction) / total_frames × 100",M,y);y+=6;
+  metricRow("Center (looking at screen)",metrics.gaze.centerPct.toFixed(1)+"%","Normal: >70%",[34,197,94]);
+  metricRow("Left",metrics.gaze.leftPct.toFixed(1)+"%","",[59,130,246]);
+  metricRow("Right",metrics.gaze.rightPct.toFixed(1)+"%","",[168,85,247]);
+  metricRow("Down",metrics.gaze.downPct.toFixed(1)+"%","",[245,158,11]);
+  metricRow("Total away from screen",metrics.gaze.awayPct.toFixed(1)+"%","Suspicious: >30%",metrics.gaze.awayPct>30?[239,68,68]:[34,197,94]);
+  y+=2;
+
+  // Draw gaze distribution bar in PDF
+  const barX=M,barY=y,barW=W-2*M,barH=6;
+  const colors=[[34,197,94],[59,130,246],[168,85,247],[245,158,11]];
+  const pcts=[metrics.gaze.centerPct,metrics.gaze.leftPct,metrics.gaze.rightPct,metrics.gaze.downPct];
+  let bx=barX;
+  pcts.forEach((p,i)=>{const bw=barW*p/100;doc.setFillColor(...colors[i]);doc.rect(bx,barY,bw,barH,'F');bx+=bw;});
+  y+=barH+3;
+  doc.setFontSize(8);doc.setTextColor(139,148,158);
+  doc.text("🟢 Center  🔵 Left  🟣 Right  🟡 Down",M,y);y+=6;
+
+  // ---- ATTENTION METRICS ----
+  checkNewPage(40);sectionHeader("3. ATTENTION & AWAY-LOOK METRICS");
+  doc.setFontSize(9);doc.setFont('helvetica','normal');doc.setTextColor(139,148,158);
+  doc.text("Rolling attention = center_frames_in_60s_window / 60 × 100",M,y);y+=4;
+  doc.text("Away frequency = total_away_events / session_minutes",M,y);y+=4;
+  doc.text("Avg away duration = sum(event_duration) / count(events)",M,y);y+=6;
+  metricRow("Rolling attention (last 60s)",metrics.rollingAttention.toFixed(1)+"%","Normal: >70%",metrics.rollingAttention>70?[34,197,94]:metrics.rollingAttention>50?[245,158,11]:[239,68,68]);
+  metricRow("Total away-look events",awayEvents.length,"");
+  metricRow("Away-look frequency",metrics.awayFreq.toFixed(2)+"/min","Normal: <8",metrics.awayFreq<8?[34,197,94]:metrics.awayFreq<15?[245,158,11]:[239,68,68]);
+  metricRow("Average away duration",metrics.avgAwayDuration.toFixed(2)+"s","Normal: <1.5s",metrics.avgAwayDuration<1.5?[34,197,94]:metrics.avgAwayDuration<3?[245,158,11]:[239,68,68]);
+  metricRow("Longest away duration",(awayEvents.length?Math.max(...awayEvents.map(e=>e.durationMs))/1000:0).toFixed(2)+"s","");
+  metricRow("Behavioral consistency",(metrics.consistency*100).toFixed(1)+"%","Normal: >60%",metrics.consistency>0.6?[34,197,94]:[239,68,68]);
+
+  // ---- VIOLATION SUMMARY ----
+  checkNewPage(40);sectionHeader("4. VIOLATION SUMMARY");
+  doc.setFontSize(9);doc.setFont('helvetica','normal');doc.setTextColor(139,148,158);
+  doc.text("Violation rate = total_violations / session_minutes",M,y);y+=4;
+  doc.text("Burst = 3+ violations within any 120s window",M,y);y+=6;
+  metricRow("Phone violations",metrics.phoneViolations,"");
+  metricRow("Gaze violations",metrics.gazeViolations,"");
+  metricRow("Intruder violations",metrics.intruderViolations,"");
+  metricRow("Total violations",violations.length,"");
+  metricRow("Violation rate",metrics.violationRate.toFixed(2)+"/min","Normal: 0",violations.length===0?[34,197,94]:[239,68,68]);
+  metricRow("Violation bursts detected",metrics.clusterCount,"3+ violations in 120s window");
+
+  // ---- AWAY-LOOK EVENTS TABLE ----
+  if(awayEvents.length>0){
+    checkNewPage(30);sectionHeader("5. AWAY-LOOK EVENT LOG (first 20)");
+    doc.setFontSize(8);doc.setFont('helvetica','bold');doc.setTextColor(139,148,158);
+    doc.text("#",M,y);doc.text("Direction",M+10,y);doc.text("At (session sec)",M+35,y);doc.text("Duration",M+75,y);
+    y+=4;doc.setDrawColor(42,49,64);doc.line(M,y,W-M,y);y+=3;
+    doc.setFont('helvetica','normal');
+    awayEvents.slice(0,20).forEach((e,i)=>{
+      checkNewPage(6);
+      doc.setTextColor(230,237,243);
+      doc.text(String(i+1),M,y);
+      doc.text(e.dir,M+10,y);
+      doc.text(`${Math.round(e.startT/1000-sessionStartTime/1000)}s`,M+35,y);
+      doc.text((e.durationMs/1000).toFixed(2)+"s",M+75,y);
+      y+=4.5;
+    });
+    if(awayEvents.length>20){doc.setTextColor(139,148,158);doc.setFontSize(8);doc.text(`... and ${awayEvents.length-20} more events`,M,y);y+=5;}
+  }
+
+  // ---- VIOLATION FRAMES ----
+  if(violations.length>0){
+    checkNewPage(10);
+    sectionHeader("6. VIOLATION FRAMES");
+    const imgW=55,imgH=41;let col=0;
+    for(const v of violations){
+      checkNewPage(imgH+16);
+      const x=M+col*(imgW+5);
+      try{
+        doc.addImage(v.image,'JPEG',x,y,imgW,imgH);
+        doc.setFontSize(7);doc.setTextColor(139,148,158);
+        const label=v.type==="PHONE"?`#${v.id} PHONE ${(v.confidence*100).toFixed(0)}%`:v.type==="GAZE"?`#${v.id} GAZE ${v.gazeDirection}`:`#${v.id} INTRUDER`;
+        doc.text(label,x,y+imgH+3);
+        doc.text(new Date(v.timestamp).toLocaleTimeString(),x,y+imgH+6.5);
+      }catch(e){console.warn("img add failed",e);}
+      col++;
+      if(col>=3){col=0;y+=imgH+12;}
+    }
+    if(col>0)y+=imgH+12;
+  }
+
+  // ---- FOOTER ----
+  checkNewPage(10);
+  y+=4;doc.setDrawColor(42,49,64);doc.line(M,y,W-M,y);y+=5;
+  doc.setFontSize(8);doc.setFont('helvetica','normal');doc.setTextColor(139,148,158);
+  doc.text("This report was generated automatically by the client-side proctoring system. All processing was done locally.",M,y);y+=4;
+  doc.text("No video or personal data was uploaded to any server.",M,y);
+
+  doc.save(`proctoring_report_${Date.now()}.pdf`);
+}
+
+/* ================================================================
+   BOOT
+================================================================ */
+startBtn.addEventListener('click',startCamera);
+stopBtn.addEventListener('click',stopCamera);
+pdfBtn.addEventListener('click',async()=>{
+  if(!window.jspdf){
+    alert("❌ jsPDF library not loaded. Check your internet connection and reload the page.");
+    return;
+  }
+  pdfBtn.disabled=true;
+  pdfBtn.textContent="Generating PDF…";
+  try{
+    await generatePDFReport();
+  }catch(err){
+    console.error("PDF generation error:",err);
+    alert("❌ PDF failed: "+err.message);
+  }
+  pdfBtn.textContent="⬇ Download PDF Report";
+  pdfBtn.disabled=false;
+});
+loadYOLO();
+</script>
+</body>
+</html>
